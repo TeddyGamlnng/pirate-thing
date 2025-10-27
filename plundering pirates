@@ -1,0 +1,777 @@
+-- please mind the spelling mistakes as i am not good at English
+ 
+ 
+-- this code was written entirely by Teddy_Gamlng with no help, from scratch and no ai
+ 
+-- the code is a segment from the actual games code so not all features are present here
+ 
+ 
+ 
+ 
+-- game services
+local replicated_storage = game:GetService("ReplicatedStorage")
+local server_script_service = game:GetService("ServerScriptService")
+local server_storage = game:GetService("ServerStorage")
+local workspace = game:GetService("Workspace")
+local players = game:GetService("Players")
+local physics_service = game:GetService("PhysicsService")
+local debris = game:GetService("Debris")
+ 
+-- objects and parts located inside of repicated storage
+local objects = replicated_storage:WaitForChild("objects")
+local models = replicated_storage:WaitForChild("models")
+local misulanious = replicated_storage:WaitForChild("misulanious")
+ 
+-- objects and parts located inside of replicated storage
+local server_items = replicated_storage:WaitForChild("items")
+local server_weapons = server_items:WaitForChild("weapons")
+local server_blocks = server_items:WaitForChild("blocks")
+local replicated_modules = replicated_storage:WaitForChild("models")
+ 
+ 
+-- gets the map 
+local map = workspace:WaitForChild("map")
+local dropped_items_folder = workspace:WaitForChild("dropped_items")
+ 
+-- server and player comunications located inside replicated storage
+local events = replicated_storage:WaitForChild("events")
+ 
+local remotes = events:WaitForChild("remotes")
+ 
+local R_events = remotes:WaitForChild("R_events")
+local R_fuctions = remotes:WaitForChild("R_functions")
+ 
+-- remote events
+local plr_interact = R_events:WaitForChild("plr_interact")
+local block_placement_highlight = R_events:WaitForChild("block_placement_highlight")
+local inventory_item_value_change = R_events:WaitForChild("inventory_item_value_change")
+local block_dammage_highlight = R_events:WaitForChild("block_dammage_highlight")
+ 
+ 
+-- gets all the item info
+local item_info = require(replicated_modules:WaitForChild("item_info"))
+ 
+ 
+ 
+ 
+ 
+-- gets the names of each side of the block
+local top_texture_name = "top" -- the name of the top block texture
+local side_texture_name = "side" -- the name of the sides of the block textures
+local bottom_texture_name = "bottom" -- the name of the bottom block texture
+ 
+ 
+-- gets the face id to the valid textures
+local faces = {[Enum.NormalId.Left] = side_texture_name, [Enum.NormalId.Front] = side_texture_name, [Enum.NormalId.Right] = side_texture_name, [Enum.NormalId.Back] = side_texture_name, [Enum.NormalId.Top] = top_texture_name, [Enum.NormalId.Bottom] = bottom_texture_name}
+ 
+ 
+-- block placement values that change depending on 
+local block_size = 4 -- in studs how big the blocks are length hight and width
+local placeable_block_distance = 5 -- in block units how far from the chratacter the block is able to be placed down
+local max_build_hight = 100 -- in block units how far from the character the block can be placed down
+ 
+-- dammaging blocks values
+local break_speed_cooldown = 0.3 -- in seconds between attacks
+ 
+ 
+-- values to check if the block is in a valid placement
+local directions = {["left"] = Vector3.new(1,0,0), ["behind"] = Vector3.new(0,0,1), ["right"] = Vector3.new(-1,0,0), ["front"] = Vector3.new(0,0,-1),  ["up"] = Vector3.new(0,1,0), ["down"] = Vector3.new(0,-1,0)}
+ 
+ 
+-- deals with all the tables
+local playerdata = {} -- holds all the data that the player gains and has and can be saved later
+local breakable_blocks = {} -- holds all the blocks that have been dammaged by a dammaging tool
+local dropped_items = {} -- holds all the parts that the player has dropped
+ 
+ 
+ 
+ 
+ 
+-- places the bock down in the spot where the player's mouse is but snapped to the grid
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- block_position = position of the block snapped to the grid
+-- block = the player's current held item which has to be a block
+ 
+function place_block(sender : string, plr : Player, block_position : Vector3, block : Part)
+	-- name of the fucntion
+	local current_sender = "place_block"
+ 
+	-- gets the players data with the required elements to complete the task
+	local current_data = playerdata[plr]
+ 
+	-- checks to see if there is a block and if not then stop
+	if not block  then
+		return
+	end
+ 
+ 
+	-- creats and positions the block that is used in the following functions
+	local new_block = handle_block_placement(current_sender, plr, block_position, block)
+ 
+ 
+	-- if the current_block was unable to be placed or unable to be cloned then stop
+	if not new_block then
+		return
+	end
+ 
+	-- removes 1 block from the players inventory
+	update_player_data_value(current_sender, plr, block, -1)
+ 
+	-- gets the current info of the block so that they can find the texture and the health
+	local block_info = item_info[block] -- this is a table of values that the server owns that tell itself what the orional items need / contain
+ 
+ 
+	breakable_blocks[new_block] = {["instance_block"] = block, ["block_health"] = block_info["block_health"]} -- creates all the values required to break blocks
+	-- instance block = the instance object that got cloned
+	-- block health = the starting max health that can be reduced by attacking the block with a tool
+ 
+ 
+ 
+ 
+	-- gets the required values for the texture handeler
+ 
+ 
+	-- gets the texture for the textureiung prosses
+	local textures = block_info["textures"]
+ 
+	-- gets all directional textures names
+	local top_texture = textures["top_texture"] -- the texture for the top of the block
+	local side_texture = textures["side_texture"] -- the texture for the sides of the block
+	local bottom_texture = textures["bottom_texture"] -- the texture for the bottom of the block
+ 
+ 
+ 
+	-- adds textues to this new cloned block
+	create_texutres(current_sender, new_block, top_texture, side_texture, bottom_texture)
+end
+ 
+ 
+ 
+-- deals with when the player presses the coresponding keybind to interaction of items
+ 
+-- plr = the player instance inside of players
+-- sender = the players previous function name that called this function
+-- began = weither or not the player has held or let go of the interact key
+-- block position = the position of the block if the player is able to place down a block
+-- dammage block = the target block that the player is dammaging if they are dammaging a block
+ 
+function player_interact(plr : Player, sender : string, began : BoolValue, block_position : Vector3, dammage_block : Instance)
+	-- name of the fucntion
+	local current_sender = "player_interact"
+ 
+	-- gets the current player's data
+	local current_data = playerdata[plr]
+ 
+	-- checks to see if the player is holding a block and if the player has pushed down the key to interact 
+	if current_data["block_placement"] and began  then
+ 
+		-- gets the block instance inside of the players data
+		local block = current_data["block_placement"]
+ 
+		-- deals with placing down the block and all the coresponding fucntions that go with it
+		place_block(current_sender, plr, block_position, block)
+	end
+ 
+ 
+ 
+ 
+	-- checks to see if the player is holding a is a tool that can dammage things disregarding weither or not the key was pushed down or came up
+	if current_data["block_dammaging"] then
+ 
+ 
+		-- dammages the block that is highlighted under the players curser that the player sent trough
+		coroutine.wrap(handle_dammage_block)(sender, plr, began, dammage_block)
+ 
+		end
+ 
+end
+ 
+-- when the player fires that the player has interacted, this calls the player interact function to complete the coresponding tasks assisiated with the player interacting
+plr_interact.OnServerEvent:Connect(player_interact)
+ 
+ 
+-- deals with the player interacting or stoped interacting with a tool over a block
+ 
+-- plr = the player instance inside of players
+-- sender = the players previous function name that called this function
+-- breaking = weither or not the player is holding or let go of the interact keybind
+-- block = the target block instance that the player is hovering over
+ 
+function handle_dammage_block(sender : string, plr : Player, breaking : boolean, block : Instance)
+	-- name of the fucntion
+	local current_sender = "handle_dammage_block"
+ 
+ 
+	-- gets the current players data
+	local current_data = playerdata[plr]
+ 
+ 
+	-- checks to see if the player's damaging block ability is on cooldown
+	local on_cooldown = current_data["block_dammage_cooldown"]
+ 
+	-- checks to see if the player is holding a tool
+	local tool = current_data["block_dammaging"]
+ 
+	-- if damaging blocks are on cooldown or, if the player isn't holding a tool, or the player let go of the interact key then stop
+	if on_cooldown or not tool or not breaking  then 
+		return
+	end
+ 
+	-- sets the cooldown to active so that the player can't damage the block in this period of time
+	current_data["block_dammage_cooldown"] = true
+ 
+	-- changes the health of the block based on what tool the player is holding
+	dammage_selected_block(current_sender, plr, block)
+ 
+	--waits the break speed amount which is 0.3 seconds so that the player has a debounce between attacks
+	wait(break_speed_cooldown)
+ 
+	-- sets the cooldown to false so that the player can attack blocks again
+	current_data["block_dammage_cooldown"] = false
+ 
+	-- if the block no longer exists as it could be fully dammaged then stop otherwise continue
+	if not block then
+		return
+	end
+ 
+	-- repeats again so that the player can dammage the block continusly if they are holding down the key to do so
+	handle_dammage_block(sender, plr, block, breaking )
+ 
+ 
+end
+ 
+ 
+ 
+ 
+-- dammages the block that the player has highlighted to either dammage it or destroy it when it runs out of health
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- block = instance located inside of map which is located inside of workspace
+function dammage_selected_block(sender : string, plr : Player, block : Instance)
+	-- name of the fucntion
+	local current_sender = "dammage_selected_block"
+ 
+	-- gets the current player's data
+	local current_data = playerdata[plr]
+ 
+	-- gets the player's tool
+	local tool = current_data["block_dammaging"]
+ 
+	-- gets the tool's info
+	local tool_info = item_info[tool] -- table of the tools info
+	local break_dammage = tool_info["break_dammage"] -- the amout of dammage the tool dose each swing
+ 
+	-- gets the block's info thats located inside of breakable blocks
+	local block_info = breakable_blocks[block]
+ 
+	-- checks to see if the block exists or accutaly has info or if the block is at or bellow 0 health if so then stop
+	if not block_info or block_info["block_health"] <= 0 then
+		return
+	end
+ 
+	-- gets the current health of the block
+	local block_health = block_info["block_health"]
+ 
+	-- gets the new bealth after the dammage of the tool has been aplied
+	local new_block_health = block_health - break_dammage
+ 
+	-- sets the new health after the dammage from the tool
+	block_info["block_health"] = new_block_health
+ 
+	-- this will apear client side it is just a filler so that i know where i should change the vissible health of the block on the client's side
+	print(block, "is on", new_block_health)
+ 
+	-- checks to see if the block is above 0 health now after the attack and if so then stop otherwise it will be destoryed
+	if new_block_health > 0 then
+		return
+	end
+ 
+ 
+	-- gets the server object so that the server can recognise it so it can be added to the players inventory
+	local server_object = block_info["instance_block"]
+ 
+	-- adds 1 of the destroyed block to the players inventory
+	update_player_data_value(current_sender, plr, server_object, 1)
+ 
+	-- destroys the object that the player has dammaged enough for the health to run out
+	block:Destroy()
+ 
+end
+ 
+-- adds the sent amount of the sent item to the players inventory
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- item = the server instance that can be identified on the server and added to the players inventory
+-- change = the new added or removal amout of that item say (1 or -1)
+ 
+function update_player_data_value(sender : string, plr : Player, item : Instance, change : boolean )
+	-- name of the fucntion
+	local current_sender = "update_player_data_value"
+ 
+	-- gets the players data and their inventory data too
+	local current_data = playerdata[plr] -- player's data
+	local inventory = current_data["inventory"] -- inventory filled with all the items
+	local item_amount = inventory[item] -- the current amount that the sent item has insude the inventory
+ 
+	-- if the item is new and not yet added to the players inventory then make it equal 0 because that is what the value should be instead of nil
+	if not item_amount then
+		item_amount = 0 -- will be nil at this stage so set it to 0 instead
+	end
+ 
+	-- gets the new amount of that item by adding the difference
+	local new_item_amount = item_amount + change
+ 
+	-- sets the new value of the item in the inventory
+	inventory[item] = new_item_amount
+ 
+ 
+	-- checks to see if the player is accutaly a player and not just the server as the server is a nil value
+	if plr then
+		-- fires the player which updates the ui to match the current amount of that item or destory the item element if it is bellow 0
+		inventory_item_value_change:FireClient(plr, current_sender, item, change)
+	end
+ 
+	-- checks to see if new amount is greater than 0 and if so stop 
+	if new_item_amount > 0 then
+		return
+	end
+ 
+	-- checks to see if the item that the player is currently holding is the item that has been reduced and if so then stop
+	if current_data["holding"] ~= item then
+		return
+	end
+ 
+ 
+	-- deals with the player holding an item as they are no longer using that item as it runs out due to the difference
+	current_data["holding"] = nil
+ 
+	-- stops the placment of blocks or breaking of blocks as there is no tool or item left for the player to use
+	stop_functions(current_sender, plr)
+end
+ 
+ 
+-- stops all the functions like placing and breaking blocks 
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+ 
+function stop_functions(sender : string, plr : Player)
+	-- name of the fucntion
+	local current_sender = "stop_other_functions"
+ 
+ 
+	-- nil values that update the player that they cant complete this anymore
+	local block = nil
+	local damage_block = nil
+ 
+ 
+	-- updates the player to stop showing that the player is breaking or placing a block
+	change_block_placement_status(current_sender, plr, block)
+	change_block_breaking_status(current_sender, plr, damage_block)	
+end
+ 
+-- changes the player and server's values on the status of breaking blocks
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- tool = instance or nil value of the item located inside the server that the player equiped or unequips
+ 
+function change_block_breaking_status(sender : string, plr : Player,  tool : Instance)
+	-- name of the fucntion
+	local current_sender = "change_block_breaking_status"
+ 
+	-- gets the players data and profile
+	local current_data = playerdata[plr]
+ 
+	-- sets the block dammaging veriable to the tool that was sent accross, allowing or preventing the player from breaking blocks on the server side
+	current_data["block_dammaging"] = tool
+ 
+ 
+	-- if the player dosen't exist and its the serverr the stop
+	if not plr then
+		return
+	end
+ 
+ 
+	-- tells the player if the block should be highlighted or not	
+	local breaking = false
+ 
+	-- if the tool exists instead of it being unequipped then make it so the player can see the highlight
+	if tool then
+		breaking = true -- allowing the player to see the highlight
+	end
+ 
+ 
+	-- updates the player on weither or not they can see the highlight of the selected item
+	block_dammage_highlight:FireClient(plr, current_sender, placeable_block_distance, breaking)
+end
+ 
+ 
+ 
+ 
+-- changes the player and server's values on  the status of placing blocks
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- block = instance or nil value of the block located inside the server that the player has equiped or unequiped
+ 
+function change_block_placement_status(sender : string, plr : Player,  block : Instance)
+	-- name of the fucntion
+	local current_sender = "change_block_placement_status"
+ 
+	-- gets the player's data and profile
+	local current_data = playerdata[plr]
+ 
+	-- makes the player able or unable to place the block based on the block value
+	current_data["block_placement"] = block
+ 
+ 
+	-- if the player dosen't exist and its the serverr the stop
+	if not plr then
+		return
+	end
+ 
+ 
+ 
+ 
+	-- if the block exists then set the size of it to the recomended server block size which is 4
+	if block then
+		block.Size = Vector3.new(block_size, block_size, block_size) -- updates all axis to match the recomended size
+	end
+ 
+ 
+ 
+ 
+	-- makes the player update to see the block they are tring to place or unable to see the block they are tring to place
+	block_placement_highlight:FireClient(plr, current_sender, block, block_size, placeable_block_distance)
+ 
+end
+ 
+ 
+-- creates textures allocated to all sides of the block
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- block = the server item that is getting cloned and all the new textures added on to it
+-- top texture = the texture id of the top texture that is located inside of the item / block's info
+-- side texture = the texture id of the side texture that is located inside of the item / block's info
+-- bottom texture = the texture id of the bottom texture that is located inside of the item / block's info
+ 
+function create_texutres(sender : string, block : Instance, top_texture : string , side_texture : string, bottom_texture : string)
+ 
+	-- goes through all the directions of a texture and adds a texture to the coresponding face onto the block
+	for direction, texture_direction in pairs(faces) do
+ 
+		-- creates a new texture that will be parented inside of the block
+		local texture = Instance.new("Texture")
+ 
+		-- gets the textures id that coresponds to the face
+		local texture_id = nil
+ 
+ 
+ 
+ 
+ 
+		-- gets the texture based off what way this panel is facing
+ 
+		-- gets the side texture if the face is  on the side of the block
+		if texture_direction == side_texture_name then
+			texture_id = side_texture -- sets the texture
+		end
+ 
+		-- gets the texture if the face is on the top of thje block
+		if texture_direction == top_texture_name then
+			texture_id = top_texture-- sets the texture
+		end
+ 
+		-- gets the texture if the face is on the bottom of the block
+		if texture_direction == bottom_texture_name then
+			texture_id = bottom_texture-- sets the texture
+		end
+ 
+ 
+		-- makes the bottom and top texture alined it only sent over one
+ 
+		-- makes the top texture the bottom texture if this current face is the bottom texture and if the bottom texture dosen't exsist
+		if not texture_id and texture_direction == bottom_texture_name then
+			texture_id = top_texture -- sets the textue to the top texture
+		end
+ 
+		-- makes the bottom texture the top texture if this current face is the top texute and the top texture dosen't exsist
+		if not texture_id and texture_direction == top_texture then
+			texture_id = bottom_texture -- sets the texure of the bottom texture
+		end
+ 
+ 
+		-- if there is no specialized texture to either the bottom or the top or to any of the sides then set it to the side texture
+		if not texture_id then
+			texture_id = side_texture -- sets it to the side texure
+		end
+ 
+ 
+		-- sets the size of the texute to the alocated size of the current block so that the texture only appers once and dosent  repeat iteslf
+		local x_size = block.Size.X -- sets the x texure size to the blocks x size
+		local z_size = block.Size.Z -- sets the y texture size to the blocks y size
+ 
+ 
+ 
+		-- deals with all the texture's values
+		texture.Texture = texture_id -- sets the texute id to the allocated face texture
+		texture.StudsPerTileU = x_size -- sets the size of the length texture to the x size
+		texture.StudsPerTileV = z_size -- sets the size of the hight texture to the y size
+		texture.Face = direction -- sets the textures directional face to the current direction
+ 
+ 
+		-- sets the textures parent to the block
+		texture.Parent = block
+ 
+		-- goes trough all the rest of the texure faces and allocates it the nessisery faces and textures
+	end
+ 
+end
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+-- checks to see if the blocks placenemt location is vaild and sends back the results
+ 
+-- sender = previous function name that called this function
+-- plr = player value in players
+-- block_position = position of the block snapped to the grid
+-- block = the player's current held item which has to be a block
+ 
+function handle_block_placement(sender : string, plr : Player, block_position : Vector3, current_block : Instance)
+	-- name of the fucntion
+	local current_sender = "handle_block_placement"
+ 
+ 
+	-- if the position dosen't exist then stop
+	if not block_position  then
+		return
+	end
+ 
+	-- gets the hunamoid root part of the player
+	local character = plr.Character -- gets the current character
+	local HRP = character.PrimaryPart -- gets the humanoid root part
+ 
+ 
+ 
+	-- dose all the security checks to prevent hackers from placing blocks outside of leagal areas
+ 
+ 
+ 
+	-- checks to see if the block is colliding with any other blocks
+	local overlapping = overlapping_over_other_blocks(current_sender, block_position)
+ 
+	-- a check to see if the block is inside the players placable blocks radius
+	local out_of_range = check_block_inside_player_radius(current_sender, HRP, block_position)
+ 
+	-- checks to see if it is built off of another block
+	local neighbouring_blocks = check_blocks_around(sender, block_position)
+ 
+ 
+	-- stops if any of the barrers where breached
+ 
+	-- if the block is overlapping with any other blocks then stop, or if the block is out of the players placable blocks range then stop, or if it is floating by itself with no connecting blocks then stop
+	if overlapping or out_of_range or not neighbouring_blocks then
+		return
+	end
+ 
+ 
+	-- sets the y hight of the block for easy access
+	local y_hight = block_position.Y
+ 
+	-- stops if the block is bellow or above the legal limit wich is 100 blocks
+ 
+	-- checks to see if the block above the limit and if so stop, or if the block is bellow the limit and if so stop
+	if y_hight > max_build_hight * block_size or  y_hight < -max_build_hight * block_size  then
+		return
+	end
+ 
+ 
+ 
+ 
+	-- clones the block
+	local block = current_block:Clone()
+ 
+	-- places it in the prescribed location and anchors it
+	block.Parent = map -- parents it isnide the map
+	block.Anchored = true -- anchores the block so it can't move
+ 
+	block.Position = block_position -- positiions the block to the prescribed spot
+ 
+	-- filler for the player event fire that tells the player that they have placed a block
+	print("the player has placed a block, this was fired by ", sender)
+ 
+	-- returns the block if the placement was succesful
+	return block
+ 
+end
+ 
+-- checks to see if the block is overlapping with any other blocks
+ 
+-- sender = previous function name that called this function
+-- blockpos = the position of the sent over block
+ 
+function overlapping_over_other_blocks(sender : string, blockpos : Vector3)
+	-- value sent back to the sender
+	local overlapping = false
+ 
+	-- goes through all the blocks inisde of the map to check weither or not they are inside the current block
+	for i,  block in ipairs(map:GetChildren()) do
+ 
+		-- gets this block's position
+		local current_block_pos = block.Position
+ 
+		-- checks to see if both blocks have the same position and if not then go onto the next block
+		if blockpos ~= current_block_pos then
+			continue
+		end
+ 
+		-- if they share the same position then overlap is true
+		overlapping = true
+ 
+	end
+ 
+	-- send back overlap
+	return overlapping
+ 
+end
+ 
+ 
+-- snaps the objects position to the grid
+ 
+-- sender = previous function name that called this function
+-- origin = the position of the sent over block that is not snapped to the grid
+ 
+function snap_object_to_grid(sender : string, origin : Vector3)
+	-- name of the fucntion
+	local current_sender = "snap_object_to_grid"
+ 
+	-- gets the orioinal position of the block 
+	local origin_pos = origin.Position
+ 
+	-- gets all the x,y,z values for the block rounded to the closest value to block size so it snaps to the grid
+	local new_block_pos_x = snap_value_to_grid(current_sender, origin_pos.X)
+	local new_block_pos_y = snap_value_to_grid(current_sender, origin_pos.Y) + block_size / 2 -- adds on half a block so that blocks can be placed above 0,0,0
+	local new_block_pos_z = snap_value_to_grid(current_sender, origin_pos.Z)
+ 
+	-- gets all the x,y,z values together to be a vector3 that snaps to the grid
+	local new_block_position = Vector3.new(new_block_pos_x, new_block_pos_y, new_block_pos_z)
+ 
+	return new_block_position -- sends back across the blocks position that is snapped to the grid
+end
+ 
+ 
+-- rounds / snaps the value to the bock size grid
+ 
+-- sender = previous function name that called this function
+-- origin = a number of the x, y or z position of the blocks position that is not snapped to the grid
+ 
+function snap_value_to_grid(sender : string, origin : number)
+ 
+	-- rounds the value to the cloesest block size which is 4
+	local snap_value = math.round(origin / block_size) * block_size
+ 
+	-- sends back the rounded value which makes the values snap to grid
+	return snap_value
+end
+ 
+ 
+-- raycasts in all directions around the block to find if there is a block around the current block
+ 
+-- sender = previous function name that called this function
+-- origin = the position of the sent over block that is not snapped to the grid
+function check_blocks_around(sender : string, block_pos : Vector3)
+	-- the sent back value to the sender
+	local neighbouring_blocks = false
+ 
+	-- looks after all the raycast params
+	local raycast_prams = RaycastParams.new() -- creats new raycast params
+	raycast_prams.FilterType = Enum.RaycastFilterType.Include -- makes it incluesive
+	raycast_prams.FilterDescendantsInstances = {map} -- inclueds only the map folder inside of workspace
+ 
+	-- goes through all the possible directions and faces that the block has
+	for name, direction in pairs(directions) do
+ 
+		-- raycasts in a direction to check if a block exists there
+		local raycst = workspace:Raycast(block_pos, direction * placeable_block_distance, raycast_prams)
+ 
+		-- if no block was found then go to the next direction
+		if not raycst then
+			continue
+		end
+ 
+		-- as there was a found block set neighouring blocks to true
+		neighbouring_blocks = true
+	end
+ 
+ 
+	-- sends back weither or not there were blocks found nearby
+	return neighbouring_blocks
+end
+ 
+ 
+-- checks to see if the block is outside of the players placing down radius
+ 
+-- sender = previous function name that called this function
+-- humanoid = the hamoid root part of the player tring to place down blocks
+-- block position = the vector 3 postion of the block snaped to grid
+ 
+function check_block_inside_player_radius(sender : string, humanoid : Instance, block_position : Vector3)
+	-- name of the fucntion
+	local current_sender = "check_block_inside_player_radius"
+ 
+	-- the values sent back
+	local out_of_range = false
+ 
+ 
+ 
+ 
+	-- gets the block placable distance in block units
+	local max_block_placeable_distance = placeable_block_distance * block_size
+ 
+ 
+	-- gets the humanoid snapped to grid if not already
+	local hunamoid_position = snap_object_to_grid(current_sender, humanoid)
+ 
+ 
+	-- gets the x,y and z distance from the humaoid based off the block
+	local x_distance = hunamoid_position.X - block_position.X -- gets the x distance between the block and the humanoid
+	local y_distance = hunamoid_position.Y - block_position.Y -- gets the y distance between the block and the humanoid
+	local z_distance = hunamoid_position.Z - block_position.Z -- gets the z distance between the block and the humanoid
+ 
+ 
+ 
+ 
+	-- checks to see if the block is outside the distance of placeable blocks
+ 
+	-- checks to see if the block is positivly or negativly out of range on the x axis
+	if x_distance > max_block_placeable_distance or x_distance < -max_block_placeable_distance then
+		out_of_range = true -- sets out of range to true given that the block is past the max distance
+	end
+ 
+	-- checks to see if the block is positivly or negativly out of range on the y axis
+	if y_distance > max_block_placeable_distance or y_distance < -max_block_placeable_distance then
+		out_of_range = true -- sets out of range to true given that the block is past the max distance
+	end
+ 
+	-- checks to see if the block is positivly or negativly out of range on the z axis
+	if z_distance > max_block_placeable_distance or z_distance < -max_block_placeable_distance then
+		out_of_range = true -- sets out of range to true given that the block is past the max distance
+	end
+ 
+ 
+	-- tells the requester if the block is inside or outside the players range
+	return out_of_range
+end
